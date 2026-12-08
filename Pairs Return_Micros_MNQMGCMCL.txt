@@ -1,0 +1,722 @@
+# Pairs Return (MICROS) - 3 instruments: /MNQ, /MGC, /MCL (MBT removed)
+declare lower;
+declare real_size;
+
+input startTimeET = 1800;
+input endTimeET   = 1700;
+input showTopN = 3;
+input onlyAboveZero = yes;
+input flipToWinningSide = yes;
+input accumulateFromChartStart = yes;
+input accumulateWeek = yes;
+input showPercentOfMargin = no;
+input marginPerContract = 50;
+
+input qtyMNQ = 1;
+input qtyMGC = 1;
+input qtyMCL = 2;
+
+input multMNQ = 2;
+input multMGC = 10;
+input multMCL = 100;
+
+input showBubbles = yes;
+input bubbleOffset = 1;
+
+input myPnL = 0;            # your current day gain/loss in dollars
+input showMyPnLLabel = yes;
+
+def scale = if showPercentOfMargin then 100 / marginPerContract else 1;
+
+def active = if startTimeET > endTimeET
+             then (SecondsFromTime(startTimeET) >= 0 or SecondsTillTime(endTimeET) > 0)
+             else (SecondsFromTime(startTimeET) >= 0 and SecondsTillTime(endTimeET) > 0);
+
+def newSession = SecondsFromTime(startTimeET)[1] < 0 and SecondsFromTime(startTimeET) >= 0;
+
+# Session anchors
+def aNQ  = CompoundValue(1, if newSession then open("/MNQ") else aNQ[1], open("/MNQ"));
+def aGC  = CompoundValue(1, if newSession then open("/MGC") else aGC[1], open("/MGC"));
+def aCL  = CompoundValue(1, if newSession then open("/MCL") else aCL[1], open("/MCL"));
+
+def pNQ  = CompoundValue(1, if active and !IsNaN(aNQ) then (close("/MNQ") - aNQ) * multMNQ * qtyMNQ * scale else pNQ[1], 0);
+def pGC  = CompoundValue(1, if active and !IsNaN(aGC) then (close("/MGC") - aGC) * multMGC * qtyMGC * scale else pGC[1], 0);
+def pCL  = CompoundValue(1, if active and !IsNaN(aCL) then (close("/MCL") - aCL) * multMCL * qtyMCL * scale else pCL[1], 0);
+
+def dayNum = DaysFromDate(20200101);
+def newWeek = if accumulateFromChartStart then BarNumber() == 2 else (newSession and (dayNum - dayNum[1]) >= 2);
+
+def wNQ = CompoundValue(1, if newWeek then (if accumulateFromChartStart then open("/MNQ")[1] else open("/MNQ")) else wNQ[1], Double.NaN);
+def wGC = CompoundValue(1, if newWeek then (if accumulateFromChartStart then open("/MGC")[1] else open("/MGC")) else wGC[1], Double.NaN);
+def wCL = CompoundValue(1, if newWeek then (if accumulateFromChartStart then open("/MCL")[1] else open("/MCL")) else wCL[1], Double.NaN);
+
+def wpNQ  = if IsNaN(wNQ) then 0 else (close("/MNQ") - wNQ) * multMNQ * qtyMNQ * scale;
+def wpGC  = if IsNaN(wGC) then 0 else (close("/MGC") - wGC) * multMGC * qtyMGC * scale;
+def wpCL  = if IsNaN(wCL) then 0 else (close("/MCL") - wCL) * multMCL * qtyMCL * scale;
+
+def w1 = wpNQ - wpGC;
+def w2 = wpNQ - wpCL;
+def w3 = wpGC - wpCL;
+
+def d1 = if accumulateWeek then w1 else pNQ - pGC;
+def d2 = if accumulateWeek then w2 else pNQ - pCL;
+def d3 = if accumulateWeek then w3 else pGC - pCL;
+
+def a1 = AbsValue(d1);
+def a2 = AbsValue(d2);
+def a3 = AbsValue(d3);
+
+def lastBar = !IsNaN(close) and IsNaN(close[-1]);
+
+def sg1 = if !flipToWinningSide then 1 else if HighestAll(if lastBar then (if d1 >= 0 then 1 else 0) else 0) == 1 then 1 else -1;
+def sg2 = if !flipToWinningSide then 1 else if HighestAll(if lastBar then (if d2 >= 0 then 1 else 0) else 0) == 1 then 1 else -1;
+def sg3 = if !flipToWinningSide then 1 else if HighestAll(if lastBar then (if d3 >= 0 then 1 else 0) else 0) == 1 then 1 else -1;
+
+def e1 = sg1 * d1;
+def e2 = sg2 * d2;
+def e3 = sg3 * d3;
+
+def L1 = HighestAll(if lastBar then a1 else 0);
+def L2 = HighestAll(if lastBar then a2 else 0);
+def L3 = HighestAll(if lastBar then a3 else 0);
+
+def rank1 = (L2 > L1) + (L3 > L1);
+def rank2 = (L1 > L2) + (L3 > L2);
+def rank3 = (L1 > L3) + (L2 > L3);
+
+def keep1 = rank1 < showTopN and (!onlyAboveZero or e1 > 0);
+def keep2 = rank2 < showTopN and (!onlyAboveZero or e2 > 0);
+def keep3 = rank3 < showTopN and (!onlyAboveZero or e3 > 0);
+
+plot MNQ_MGC = if keep1 then e1 else Double.NaN;
+plot MNQ_MCL = if keep2 then e2 else Double.NaN;
+plot MGC_MCL = if keep3 then e3 else Double.NaN;
+plot Zero = 0;
+
+MNQ_MGC.SetDefaultColor(Color.CYAN);
+MNQ_MCL.SetDefaultColor(Color.ORANGE);   # was GREEN - now matches its label and bubble
+MGC_MCL.SetDefaultColor(Color.YELLOW);
+Zero.SetDefaultColor(Color.GRAY);
+Zero.SetStyle(Curve.SHORT_DASH);
+
+def wa1 = AbsValue(w1);
+def wa2 = AbsValue(w2);
+def wa3 = AbsValue(w3);
+
+def wBest = Max(Max(wa1, wa2), wa3);
+def wSecond = Max(Max(if wa1 < wBest then wa1 else 0, if wa2 < wBest then wa2 else 0),
+                  if wa3 < wBest then wa3 else 0);
+
+def haveWeek = !IsNaN(wNQ) and !IsNaN(wGC) and !IsNaN(wCL);
+AddLabel(!haveWeek, "RANGE: no anchor yet - need at least 2 bars on the chart", Color.GRAY);
+
+def wTag = BarNumber() == HighestAll(BarNumber()) - bubbleOffset;
+
+def sunWeek = newSession and (dayNum - dayNum[1]) >= 2;
+def sNQ = CompoundValue(1, if sunWeek then open("/MNQ") else sNQ[1], Double.NaN);
+def sGC = CompoundValue(1, if sunWeek then open("/MGC") else sGC[1], Double.NaN);
+def sCL = CompoundValue(1, if sunWeek then open("/MCL") else sCL[1], Double.NaN);
+
+def spNQ = if IsNaN(sNQ) then 0 else (close("/MNQ") - sNQ) * multMNQ * qtyMNQ * scale;
+def spGC = if IsNaN(sGC) then 0 else (close("/MGC") - sGC) * multMGC * qtyMGC * scale;
+def spCL = if IsNaN(sCL) then 0 else (close("/MCL") - sCL) * multMCL * qtyMCL * scale;
+
+def haveSun = !IsNaN(sNQ) and !IsNaN(sGC) and !IsNaN(sCL);
+def sunNo = CompoundValue(1, sunNo[1] + (if sunWeek then 1 else 0), 0);
+def curSun = sunNo == HighestAll(if lastBar then sunNo else 0);
+def sunValid = curSun and haveSun;
+
+def dayN = pNQ;
+def dayG = pGC;
+def dayC = pCL;
+
+# Flip sign per instrument: if the day P&L is negative, show it as the SHORT side (positive)
+def dsN = if !flipToWinningSide then 1 else if HighestAll(if lastBar then (if dayN >= 0 then 1 else 0) else 0) == 1 then 1 else -1;
+def dsG = if !flipToWinningSide then 1 else if HighestAll(if lastBar then (if dayG >= 0 then 1 else 0) else 0) == 1 then 1 else -1;
+def dsC = if !flipToWinningSide then 1 else if HighestAll(if lastBar then (if dayC >= 0 then 1 else 0) else 0) == 1 then 1 else -1;
+
+def wkN = spNQ;
+def wkG = spGC;
+def wkC = spCL;
+
+# Day ranking by absolute value
+def dRkN = (AbsValue(dayG) > AbsValue(dayN)) + (AbsValue(dayC) > AbsValue(dayN));
+def dRkG = (AbsValue(dayN) > AbsValue(dayG)) + (AbsValue(dayC) > AbsValue(dayG));
+def dRkC = (AbsValue(dayN) > AbsValue(dayC)) + (AbsValue(dayG) > AbsValue(dayC));
+
+def wRkN = (wkG > wkN) + (wkC > wkN);
+def wRkG = (wkN > wkG) + (wkC > wkG);
+def wRkC = (wkN > wkC) + (wkG > wkC);
+
+def wTop1 = if wRkN == 0 then wkN else if wRkG == 0 then wkG else wkC;
+def wTop2 = if wRkN == 1 then wkN else if wRkG == 1 then wkG else wkC;
+
+def dTop1 = if dRkN == 0 then dsN * dayN else if dRkG == 0 then dsG * dayG else dsC * dayC;
+def dTop2 = if dRkN == 1 then dsN * dayN else if dRkG == 1 then dsG * dayG else dsC * dayC;
+def dTop3 = if dRkN == 2 then dsN * dayN else if dRkG == 2 then dsG * dayG else dsC * dayC;
+
+def dSg1 = if dRkN == 0 then dsN else if dRkG == 0 then dsG else dsC;
+def dSg2 = if dRkN == 1 then dsN else if dRkG == 1 then dsG else dsC;
+def dSg3 = if dRkN == 2 then dsN else if dRkG == 2 then dsG else dsC;
+
+# ---- Ranked top strip (8 items) ----
+# ids: 1-3 = pairs, 4 = WK #1, 5 = WK #2, 6 = DAY #1, 7 = DAY #2, 8 = MY P&L
+def tpV1 = if keep1 then e1 else -1000000000;
+def tpV2 = if keep2 then e2 else -1000000000;
+def tpV3 = if keep3 then e3 else -1000000000;
+def tpV4 = if haveSun then wTop1 else -1000000000;
+def tpV5 = if haveSun then wTop2 else -1000000000;
+def tpV6 = dTop1;
+def tpV7 = dTop2;
+def tpV8 = if showMyPnLLabel then myPnL * scale else -1000000000;
+
+def tpR1 = (tpV2 > tpV1) + (tpV3 > tpV1) + (tpV4 > tpV1) + (tpV5 > tpV1) + (tpV6 > tpV1) + (tpV7 > tpV1) + (tpV8 > tpV1);
+def tpR2 = (tpV1 >= tpV2) + (tpV3 > tpV2) + (tpV4 > tpV2) + (tpV5 > tpV2) + (tpV6 > tpV2) + (tpV7 > tpV2) + (tpV8 > tpV2);
+def tpR3 = (tpV1 >= tpV3) + (tpV2 >= tpV3) + (tpV4 > tpV3) + (tpV5 > tpV3) + (tpV6 > tpV3) + (tpV7 > tpV3) + (tpV8 > tpV3);
+def tpR4 = (tpV1 >= tpV4) + (tpV2 >= tpV4) + (tpV3 >= tpV4) + (tpV5 > tpV4) + (tpV6 > tpV4) + (tpV7 > tpV4) + (tpV8 > tpV4);
+def tpR5 = (tpV1 >= tpV5) + (tpV2 >= tpV5) + (tpV3 >= tpV5) + (tpV4 >= tpV5) + (tpV6 > tpV5) + (tpV7 > tpV5) + (tpV8 > tpV5);
+def tpR6 = (tpV1 >= tpV6) + (tpV2 >= tpV6) + (tpV3 >= tpV6) + (tpV4 >= tpV6) + (tpV5 >= tpV6) + (tpV7 > tpV6) + (tpV8 > tpV6);
+def tpR7 = (tpV1 >= tpV7) + (tpV2 >= tpV7) + (tpV3 >= tpV7) + (tpV4 >= tpV7) + (tpV5 >= tpV7) + (tpV6 >= tpV7) + (tpV8 > tpV7);
+def tpR8 = (tpV1 >= tpV8) + (tpV2 >= tpV8) + (tpV3 >= tpV8) + (tpV4 >= tpV8) + (tpV5 >= tpV8) + (tpV6 >= tpV8) + (tpV7 >= tpV8);
+
+def tpId0 = if tpR1 == 0 then 1 else if tpR2 == 0 then 2 else if tpR3 == 0 then 3 else if tpR4 == 0 then 4 else if tpR5 == 0 then 5 else if tpR6 == 0 then 6 else if tpR7 == 0 then 7 else 8;
+def tpVal0 = if tpId0 == 1 then tpV1 else if tpId0 == 2 then tpV2 else if tpId0 == 3 then tpV3 else if tpId0 == 4 then tpV4 else if tpId0 == 5 then tpV5 else if tpId0 == 6 then tpV6 else if tpId0 == 7 then tpV7 else tpV8;
+
+def tpId1 = if tpR1 == 1 then 1 else if tpR2 == 1 then 2 else if tpR3 == 1 then 3 else if tpR4 == 1 then 4 else if tpR5 == 1 then 5 else if tpR6 == 1 then 6 else if tpR7 == 1 then 7 else 8;
+def tpVal1 = if tpId1 == 1 then tpV1 else if tpId1 == 2 then tpV2 else if tpId1 == 3 then tpV3 else if tpId1 == 4 then tpV4 else if tpId1 == 5 then tpV5 else if tpId1 == 6 then tpV6 else if tpId1 == 7 then tpV7 else tpV8;
+
+def tpId2 = if tpR1 == 2 then 1 else if tpR2 == 2 then 2 else if tpR3 == 2 then 3 else if tpR4 == 2 then 4 else if tpR5 == 2 then 5 else if tpR6 == 2 then 6 else if tpR7 == 2 then 7 else 8;
+def tpVal2 = if tpId2 == 1 then tpV1 else if tpId2 == 2 then tpV2 else if tpId2 == 3 then tpV3 else if tpId2 == 4 then tpV4 else if tpId2 == 5 then tpV5 else if tpId2 == 6 then tpV6 else if tpId2 == 7 then tpV7 else tpV8;
+
+def tpId3 = if tpR1 == 3 then 1 else if tpR2 == 3 then 2 else if tpR3 == 3 then 3 else if tpR4 == 3 then 4 else if tpR5 == 3 then 5 else if tpR6 == 3 then 6 else if tpR7 == 3 then 7 else 8;
+def tpVal3 = if tpId3 == 1 then tpV1 else if tpId3 == 2 then tpV2 else if tpId3 == 3 then tpV3 else if tpId3 == 4 then tpV4 else if tpId3 == 5 then tpV5 else if tpId3 == 6 then tpV6 else if tpId3 == 7 then tpV7 else tpV8;
+
+def tpId4 = if tpR1 == 4 then 1 else if tpR2 == 4 then 2 else if tpR3 == 4 then 3 else if tpR4 == 4 then 4 else if tpR5 == 4 then 5 else if tpR6 == 4 then 6 else if tpR7 == 4 then 7 else 8;
+def tpVal4 = if tpId4 == 1 then tpV1 else if tpId4 == 2 then tpV2 else if tpId4 == 3 then tpV3 else if tpId4 == 4 then tpV4 else if tpId4 == 5 then tpV5 else if tpId4 == 6 then tpV6 else if tpId4 == 7 then tpV7 else tpV8;
+
+def tpId5 = if tpR1 == 5 then 1 else if tpR2 == 5 then 2 else if tpR3 == 5 then 3 else if tpR4 == 5 then 4 else if tpR5 == 5 then 5 else if tpR6 == 5 then 6 else if tpR7 == 5 then 7 else 8;
+def tpVal5 = if tpId5 == 1 then tpV1 else if tpId5 == 2 then tpV2 else if tpId5 == 3 then tpV3 else if tpId5 == 4 then tpV4 else if tpId5 == 5 then tpV5 else if tpId5 == 6 then tpV6 else if tpId5 == 7 then tpV7 else tpV8;
+
+def tpId6 = if tpR1 == 6 then 1 else if tpR2 == 6 then 2 else if tpR3 == 6 then 3 else if tpR4 == 6 then 4 else if tpR5 == 6 then 5 else if tpR6 == 6 then 6 else if tpR7 == 6 then 7 else 8;
+def tpVal6 = if tpId6 == 1 then tpV1 else if tpId6 == 2 then tpV2 else if tpId6 == 3 then tpV3 else if tpId6 == 4 then tpV4 else if tpId6 == 5 then tpV5 else if tpId6 == 6 then tpV6 else if tpId6 == 7 then tpV7 else tpV8;
+
+def tpId7 = if tpR1 == 7 then 1 else if tpR2 == 7 then 2 else if tpR3 == 7 then 3 else if tpR4 == 7 then 4 else if tpR5 == 7 then 5 else if tpR6 == 7 then 6 else if tpR7 == 7 then 7 else 8;
+def tpVal7 = if tpId7 == 1 then tpV1 else if tpId7 == 2 then tpV2 else if tpId7 == 3 then tpV3 else if tpId7 == 4 then tpV4 else if tpId7 == 5 then tpV5 else if tpId7 == 6 then tpV6 else if tpId7 == 7 then tpV7 else tpV8;
+
+# Ranked labels
+AddLabel(tpVal0 > -100000000, (if tpId0 == 1 then (if sg1 > 0 then "MNQ/MGC" else "MGC/MNQ") else if tpId0 == 2 then (if sg2 > 0 then "MNQ/MCL" else "MCL/MNQ") else if tpId0 == 3 then (if sg3 > 0 then "MGC/MCL" else "MCL/MGC") else if tpId0 == 4 then "WK #1 " + (if wRkN == 0 then "MNQ" else if wRkG == 0 then "MGC" else "MCL") else if tpId0 == 5 then "WK #2 " + (if wRkN == 1 then "MNQ" else if wRkG == 1 then "MGC" else "MCL") else if tpId0 == 6 then "DAY #1 " + (if dRkN == 0 then "MNQ" else if dRkG == 0 then "MGC" else "MCL") + (if dSg1 < 0 then " SHORT" else "") else if tpId0 == 7 then "DAY #2 " + (if dRkN == 1 then "MNQ" else if dRkG == 1 then "MGC" else "MCL") + (if dSg2 < 0 then " SHORT" else "") else "MY P&L") + " " + (if showPercentOfMargin then AsText(Round(tpVal0, 2)) + "%" else AsDollars(tpVal0)), if tpId0 == 1 then Color.CYAN else if tpId0 == 2 then Color.ORANGE else if tpId0 == 3 then Color.YELLOW else if tpId0 == 4 or tpId0 == 5 then Color.LIGHT_GRAY else if tpId0 == 6 then Color.LIGHT_RED else if tpId0 == 7 then Color.GREEN else Color.WHITE);
+
+AddLabel(tpVal1 > -100000000, (if tpId1 == 1 then (if sg1 > 0 then "MNQ/MGC" else "MGC/MNQ") else if tpId1 == 2 then (if sg2 > 0 then "MNQ/MCL" else "MCL/MNQ") else if tpId1 == 3 then (if sg3 > 0 then "MGC/MCL" else "MCL/MGC") else if tpId1 == 4 then "WK #1 " + (if wRkN == 0 then "MNQ" else if wRkG == 0 then "MGC" else "MCL") else if tpId1 == 5 then "WK #2 " + (if wRkN == 1 then "MNQ" else if wRkG == 1 then "MGC" else "MCL") else if tpId1 == 6 then "DAY #1 " + (if dRkN == 0 then "MNQ" else if dRkG == 0 then "MGC" else "MCL") + (if dSg1 < 0 then " SHORT" else "") else if tpId1 == 7 then "DAY #2 " + (if dRkN == 1 then "MNQ" else if dRkG == 1 then "MGC" else "MCL") + (if dSg2 < 0 then " SHORT" else "") else "MY P&L") + " " + (if showPercentOfMargin then AsText(Round(tpVal1, 2)) + "%" else AsDollars(tpVal1)), if tpId1 == 1 then Color.CYAN else if tpId1 == 2 then Color.ORANGE else if tpId1 == 3 then Color.YELLOW else if tpId1 == 4 or tpId1 == 5 then Color.LIGHT_GRAY else if tpId1 == 6 then Color.LIGHT_RED else if tpId1 == 7 then Color.GREEN else Color.WHITE);
+
+AddLabel(tpVal2 > -100000000, (if tpId2 == 1 then (if sg1 > 0 then "MNQ/MGC" else "MGC/MNQ") else if tpId2 == 2 then (if sg2 > 0 then "MNQ/MCL" else "MCL/MNQ") else if tpId2 == 3 then (if sg3 > 0 then "MGC/MCL" else "MCL/MGC") else if tpId2 == 4 then "WK #1 " + (if wRkN == 0 then "MNQ" else if wRkG == 0 then "MGC" else "MCL") else if tpId2 == 5 then "WK #2 " + (if wRkN == 1 then "MNQ" else if wRkG == 1 then "MGC" else "MCL") else if tpId2 == 6 then "DAY #1 " + (if dRkN == 0 then "MNQ" else if dRkG == 0 then "MGC" else "MCL") + (if dSg1 < 0 then " SHORT" else "") else if tpId2 == 7 then "DAY #2 " + (if dRkN == 1 then "MNQ" else if dRkG == 1 then "MGC" else "MCL") + (if dSg2 < 0 then " SHORT" else "") else "MY P&L") + " " + (if showPercentOfMargin then AsText(Round(tpVal2, 2)) + "%" else AsDollars(tpVal2)), if tpId2 == 1 then Color.CYAN else if tpId2 == 2 then Color.ORANGE else if tpId2 == 3 then Color.YELLOW else if tpId2 == 4 or tpId2 == 5 then Color.LIGHT_GRAY else if tpId2 == 6 then Color.LIGHT_RED else if tpId2 == 7 then Color.GREEN else Color.WHITE);
+
+AddLabel(tpVal3 > -100000000, (if tpId3 == 1 then (if sg1 > 0 then "MNQ/MGC" else "MGC/MNQ") else if tpId3 == 2 then (if sg2 > 0 then "MNQ/MCL" else "MCL/MNQ") else if tpId3 == 3 then (if sg3 > 0 then "MGC/MCL" else "MCL/MGC") else if tpId3 == 4 then "WK #1 " + (if wRkN == 0 then "MNQ" else if wRkG == 0 then "MGC" else "MCL") else if tpId3 == 5 then "WK #2 " + (if wRkN == 1 then "MNQ" else if wRkG == 1 then "MGC" else "MCL") else if tpId3 == 6 then "DAY #1 " + (if dRkN == 0 then "MNQ" else if dRkG == 0 then "MGC" else "MCL") + (if dSg1 < 0 then " SHORT" else "") else if tpId3 == 7 then "DAY #2 " + (if dRkN == 1 then "MNQ" else if dRkG == 1 then "MGC" else "MCL") + (if dSg2 < 0 then " SHORT" else "") else "MY P&L") + " " + (if showPercentOfMargin then AsText(Round(tpVal3, 2)) + "%" else AsDollars(tpVal3)), if tpId3 == 1 then Color.CYAN else if tpId3 == 2 then Color.ORANGE else if tpId3 == 3 then Color.YELLOW else if tpId3 == 4 or tpId3 == 5 then Color.LIGHT_GRAY else if tpId3 == 6 then Color.LIGHT_RED else if tpId3 == 7 then Color.GREEN else Color.WHITE);
+
+AddLabel(tpVal4 > -100000000, (if tpId4 == 1 then (if sg1 > 0 then "MNQ/MGC" else "MGC/MNQ") else if tpId4 == 2 then (if sg2 > 0 then "MNQ/MCL" else "MCL/MNQ") else if tpId4 == 3 then (if sg3 > 0 then "MGC/MCL" else "MCL/MGC") else if tpId4 == 4 then "WK #1 " + (if wRkN == 0 then "MNQ" else if wRkG == 0 then "MGC" else "MCL") else if tpId4 == 5 then "WK #2 " + (if wRkN == 1 then "MNQ" else if wRkG == 1 then "MGC" else "MCL") else if tpId4 == 6 then "DAY #1 " + (if dRkN == 0 then "MNQ" else if dRkG == 0 then "MGC" else "MCL") + (if dSg1 < 0 then " SHORT" else "") else if tpId4 == 7 then "DAY #2 " + (if dRkN == 1 then "MNQ" else if dRkG == 1 then "MGC" else "MCL") + (if dSg2 < 0 then " SHORT" else "") else "MY P&L") + " " + (if showPercentOfMargin then AsText(Round(tpVal4, 2)) + "%" else AsDollars(tpVal4)), if tpId4 == 1 then Color.CYAN else if tpId4 == 2 then Color.ORANGE else if tpId4 == 3 then Color.YELLOW else if tpId4 == 4 or tpId4 == 5 then Color.LIGHT_GRAY else if tpId4 == 6 then Color.LIGHT_RED else if tpId4 == 7 then Color.GREEN else Color.WHITE);
+
+AddLabel(tpVal5 > -100000000, (if tpId5 == 1 then (if sg1 > 0 then "MNQ/MGC" else "MGC/MNQ") else if tpId5 == 2 then (if sg2 > 0 then "MNQ/MCL" else "MCL/MNQ") else if tpId5 == 3 then (if sg3 > 0 then "MGC/MCL" else "MCL/MGC") else if tpId5 == 4 then "WK #1 " + (if wRkN == 0 then "MNQ" else if wRkG == 0 then "MGC" else "MCL") else if tpId5 == 5 then "WK #2 " + (if wRkN == 1 then "MNQ" else if wRkG == 1 then "MGC" else "MCL") else if tpId5 == 6 then "DAY #1 " + (if dRkN == 0 then "MNQ" else if dRkG == 0 then "MGC" else "MCL") + (if dSg1 < 0 then " SHORT" else "") else if tpId5 == 7 then "DAY #2 " + (if dRkN == 1 then "MNQ" else if dRkG == 1 then "MGC" else "MCL") + (if dSg2 < 0 then " SHORT" else "") else "MY P&L") + " " + (if showPercentOfMargin then AsText(Round(tpVal5, 2)) + "%" else AsDollars(tpVal5)), if tpId5 == 1 then Color.CYAN else if tpId5 == 2 then Color.ORANGE else if tpId5 == 3 then Color.YELLOW else if tpId5 == 4 or tpId5 == 5 then Color.LIGHT_GRAY else if tpId5 == 6 then Color.LIGHT_RED else if tpId5 == 7 then Color.GREEN else Color.WHITE);
+
+AddLabel(tpVal6 > -100000000, (if tpId6 == 1 then (if sg1 > 0 then "MNQ/MGC" else "MGC/MNQ") else if tpId6 == 2 then (if sg2 > 0 then "MNQ/MCL" else "MCL/MNQ") else if tpId6 == 3 then (if sg3 > 0 then "MGC/MCL" else "MCL/MGC") else if tpId6 == 4 then "WK #1 " + (if wRkN == 0 then "MNQ" else if wRkG == 0 then "MGC" else "MCL") else if tpId6 == 5 then "WK #2 " + (if wRkN == 1 then "MNQ" else if wRkG == 1 then "MGC" else "MCL") else if tpId6 == 6 then "DAY #1 " + (if dRkN == 0 then "MNQ" else if dRkG == 0 then "MGC" else "MCL") + (if dSg1 < 0 then " SHORT" else "") else if tpId6 == 7 then "DAY #2 " + (if dRkN == 1 then "MNQ" else if dRkG == 1 then "MGC" else "MCL") + (if dSg2 < 0 then " SHORT" else "") else "MY P&L") + " " + (if showPercentOfMargin then AsText(Round(tpVal6, 2)) + "%" else AsDollars(tpVal6)), if tpId6 == 1 then Color.CYAN else if tpId6 == 2 then Color.ORANGE else if tpId6 == 3 then Color.YELLOW else if tpId6 == 4 or tpId6 == 5 then Color.LIGHT_GRAY else if tpId6 == 6 then Color.LIGHT_RED else if tpId6 == 7 then Color.GREEN else Color.WHITE);
+
+AddLabel(tpVal7 > -100000000, (if tpId7 == 1 then (if sg1 > 0 then "MNQ/MGC" else "MGC/MNQ") else if tpId7 == 2 then (if sg2 > 0 then "MNQ/MCL" else "MCL/MNQ") else if tpId7 == 3 then (if sg3 > 0 then "MGC/MCL" else "MCL/MGC") else if tpId7 == 4 then "WK #1 " + (if wRkN == 0 then "MNQ" else if wRkG == 0 then "MGC" else "MCL") else if tpId7 == 5 then "WK #2 " + (if wRkN == 1 then "MNQ" else if wRkG == 1 then "MGC" else "MCL") else if tpId7 == 6 then "DAY #1 " + (if dRkN == 0 then "MNQ" else if dRkG == 0 then "MGC" else "MCL") + (if dSg1 < 0 then " SHORT" else "") else if tpId7 == 7 then "DAY #2 " + (if dRkN == 1 then "MNQ" else if dRkG == 1 then "MGC" else "MCL") + (if dSg2 < 0 then " SHORT" else "") else "MY P&L") + " " + (if showPercentOfMargin then AsText(Round(tpVal7, 2)) + "%" else AsDollars(tpVal7)), if tpId7 == 1 then Color.CYAN else if tpId7 == 2 then Color.ORANGE else if tpId7 == 3 then Color.YELLOW else if tpId7 == 4 or tpId7 == 5 then Color.LIGHT_GRAY else if tpId7 == 6 then Color.LIGHT_RED else if tpId7 == 7 then Color.GREEN else Color.WHITE);
+
+# Extra always-visible label for DAY #3
+AddLabel(yes, "DAY #3 " + (if dRkN == 2 then "MNQ" else if dRkG == 2 then "MGC" else "MCL") + (if dSg3 < 0 then " SHORT" else "") + " " + (if showPercentOfMargin then AsText(Round(dTop3, 2)) + "%" else AsDollars(dTop3)), Color.VIOLET);
+
+# ---- Futures lines (3 instruments) ----
+input showFuturesLines = yes;
+
+def lwRkN = HighestAll(if lastBar then wRkN else 0);
+def lwRkG = HighestAll(if lastBar then wRkG else 0);
+def lwRkC = HighestAll(if lastBar then wRkC else 0);
+def ldRkN = HighestAll(if lastBar then dRkN else 0);
+def ldRkG = HighestAll(if lastBar then dRkG else 0);
+def ldRkC = HighestAll(if lastBar then dRkC else 0);
+
+def wLine1 = if lwRkN == 0 then wkN else if lwRkG == 0 then wkG else wkC;
+def wLine2 = if lwRkN == 1 then wkN else if lwRkG == 1 then wkG else wkC;
+def dLine1 = if ldRkN == 0 then dsN * dayN else if ldRkG == 0 then dsG * dayG else dsC * dayC;
+def dLine2 = if ldRkN == 1 then dsN * dayN else if ldRkG == 1 then dsG * dayG else dsC * dayC;
+def dLine3 = if ldRkN == 2 then dsN * dayN else if ldRkG == 2 then dsG * dayG else dsC * dayC;
+
+def ldSg1 = if ldRkN == 0 then dsN else if ldRkG == 0 then dsG else dsC;
+def ldSg2 = if ldRkN == 1 then dsN else if ldRkG == 1 then dsG else dsC;
+def ldSg3 = if ldRkN == 2 then dsN else if ldRkG == 2 then dsG else dsC;
+
+plot FutWk1 = if showFuturesLines and sunValid then wLine1 else Double.NaN;
+plot FutWk2 = if showFuturesLines and sunValid then wLine2 else Double.NaN;
+plot FutDay1 = if showFuturesLines then dLine1 else Double.NaN;
+plot FutDay2 = if showFuturesLines then dLine2 else Double.NaN;
+plot FutDay3 = if showFuturesLines then dLine3 else Double.NaN;
+
+FutWk1.SetDefaultColor(Color.LIGHT_GRAY);
+FutWk1.SetLineWeight(2);
+FutWk2.SetDefaultColor(Color.LIGHT_GRAY);
+FutWk2.SetLineWeight(1);
+FutDay1.SetDefaultColor(Color.light_red);
+FutDay1.SetLineWeight(3);
+FutDay2.SetDefaultColor(Color.GREEN);
+FutDay2.SetLineWeight(2);
+FutDay3.SetDefaultColor(Color.VIOLET);
+FutDay3.SetLineWeight(1);
+
+def wLast1 = HighestAll(if lastBar then wLine1 + 1000000 else 0) - 1000000;
+def wLast2 = HighestAll(if lastBar then wLine2 + 1000000 else 0) - 1000000;
+def dLast1 = HighestAll(if lastBar then dLine1 + 1000000 else 0) - 1000000;
+def dLast2 = HighestAll(if lastBar then dLine2 + 1000000 else 0) - 1000000;
+def dLast3 = HighestAll(if lastBar then dLine3 + 1000000 else 0) - 1000000;
+
+# =====================================================================================================
+# ALERTS + Study Alert plots for push notifications
+# =====================================================================================================
+input enableAlerts = yes;
+input alertWarmupMin = 15;
+input alertCooldownMin = 15;
+input alertLookbackMin = 15;
+
+def alB = Max(1, Round(alertLookbackMin * 60000 / GetAggregationPeriod(), 0));
+def alCoolMs = alertCooldownMin * 60000;
+def alWarm = SecondsFromTime(startTimeET) >= 0 and SecondsFromTime(startTimeET) < alertWarmupMin * 60;
+
+# Select first and second pair by absolute spread.
+# Tie-breaking is deterministic: MNQ/MGC, then MNQ/MCL, then MGC/MCL.
+# Second place explicitly excludes the selected first-place pair.
+def alR1Id = if wa1 >= wa2 and wa1 >= wa3 then 1
+             else if wa2 >= wa3 then 2
+             else 3;
+
+def alR2Id = if alR1Id == 1 then (if wa2 >= wa3 then 2 else 3)
+             else if alR1Id == 2 then (if wa1 >= wa3 then 1 else 3)
+             else (if wa1 >= wa2 then 1 else 2);
+
+def alR1 = if alR1Id == 1 then (if w1 >= 0 then 1 else -1)
+           else if alR1Id == 2 then (if w2 >= 0 then 2 else -2)
+           else (if w3 >= 0 then 3 else -3);
+
+def alR2 = if alR2Id == 1 then (if w1 >= 0 then 1 else -1)
+           else if alR2Id == 2 then (if w2 >= 0 then 2 else -2)
+           else (if w3 >= 0 then 3 else -3);
+
+def alD1 = if dRkN == 0 then 1 else if dRkG == 0 then 2 else 3;
+def alD2 = if dRkN == 1 then 1 else if dRkG == 1 then 2 else 3;
+
+def alP1 = GetValue(w1, alB, 1000);
+def alP2 = GetValue(w2, alB, 1000);
+def alP3 = GetValue(w3, alB, 1000);
+
+def alR1Prev = Sign(alR1) * (if AbsValue(alR1) == 1 then alP1 else if AbsValue(alR1) == 2 then alP2 else alP3);
+def alR2Prev = Sign(alR2) * (if AbsValue(alR2) == 1 then alP1 else if AbsValue(alR2) == 2 then alP2 else alP3);
+
+def alDayN = dsN * GetValue(dayN, alB, 1000);
+def alDayG = dsG * GetValue(dayG, alB, 1000);
+def alDayC = dsC * GetValue(dayC, alB, 1000);
+
+def alD1Prev = if alD1 == 1 then alDayN else if alD1 == 2 then alDayG else alDayC;
+def alD2Prev = if alD2 == 1 then alDayN else if alD2 == 2 then alDayG else alDayC;
+
+def alR1Up = wBest > alR1Prev;
+def alR2Up = wSecond > alR2Prev;
+def alD1Up = dTop1 > alD1Prev;
+def alD2Up = dTop2 > alD2Prev;
+
+def alLast1; def alTs1;
+def alLast2; def alTs2;
+def alLast3; def alTs3;
+def alLast4; def alTs4;
+
+def alFire1 = enableAlerts and !alWarm and alR1Up and alR1 != alLast1[1] and (GetTime() - alTs1[1] >= alCoolMs);
+def alFire2 = enableAlerts and !alWarm and alR2Up and alR2 != alLast2[1] and (GetTime() - alTs2[1] >= alCoolMs);
+def alFire3 = enableAlerts and !alWarm and alD1Up and alD1 != alLast3[1] and (GetTime() - alTs3[1] >= alCoolMs);
+def alFire4 = enableAlerts and !alWarm and alD2Up and alD2 != alLast4[1] and (GetTime() - alTs4[1] >= alCoolMs);
+
+alLast1 = CompoundValue(1, if alWarm then alR1 else if alFire1 then alR1 else alLast1[1], 0);
+alLast2 = CompoundValue(1, if alWarm then alR2 else if alFire2 then alR2 else alLast2[1], 0);
+alLast3 = CompoundValue(1, if alWarm then alD1 else if alFire3 then alD1 else alLast3[1], 0);
+alLast4 = CompoundValue(1, if alWarm then alD2 else if alFire4 then alD2 else alLast4[1], 0);
+
+alTs1 = CompoundValue(1, if alWarm then 0 else if alFire1 then GetTime() else alTs1[1], 0);
+alTs2 = CompoundValue(1, if alWarm then 0 else if alFire2 then GetTime() else alTs2[1], 0);
+alTs3 = CompoundValue(1, if alWarm then 0 else if alFire3 then GetTime() else alTs3[1], 0);
+alTs4 = CompoundValue(1, if alWarm then 0 else if alFire4 then GetTime() else alTs4[1], 0);
+
+Alert(alFire1, "RANGE 1ST: " + (if alR1 == 1 then "L MNQ / S MGC" else if alR1 == -1 then "L MGC / S MNQ" else if alR1 == 2 then "L MNQ / S MCL" else if alR1 == -2 then "L MCL / S MNQ" else if alR1 == 3 then "L MGC / S MCL" else "L MCL / S MGC") + " " + (if showPercentOfMargin then AsText(Round(wBest, 2)) + "%" else AsDollars(wBest)) + " (was " + (if showPercentOfMargin then AsText(Round(alR1Prev, 2)) + "%" else AsDollars(alR1Prev)) + " 15m ago)", Alert.BAR, Sound.Ding);
+Alert(alFire2, "RANGE 2ND: " + (if alR2 == 1 then "L MNQ / S MGC" else if alR2 == -1 then "L MGC / S MNQ" else if alR2 == 2 then "L MNQ / S MCL" else if alR2 == -2 then "L MCL / S MNQ" else if alR2 == 3 then "L MGC / S MCL" else "L MCL / S MGC") + " " + (if showPercentOfMargin then AsText(Round(wSecond, 2)) + "%" else AsDollars(wSecond)) + " (was " + (if showPercentOfMargin then AsText(Round(alR2Prev, 2)) + "%" else AsDollars(alR2Prev)) + " 15m ago)", Alert.BAR, Sound.Ding);
+Alert(alFire3, "DAY #1: " + (if alD1 == 1 then "MNQ" else if alD1 == 2 then "MGC" else "MCL") + (if dSg1 < 0 then " SHORT" else "") + " " + (if showPercentOfMargin then AsText(Round(dTop1, 2)) + "%" else AsDollars(dTop1)) + " (was " + (if showPercentOfMargin then AsText(Round(alD1Prev, 2)) + "%" else AsDollars(alD1Prev)) + " 15m ago)", Alert.BAR, Sound.Ding);
+Alert(alFire4, "DAY #2: " + (if alD2 == 1 then "MNQ" else if alD2 == 2 then "MGC" else "MCL") + (if dSg2 < 0 then " SHORT" else "") + " " + (if showPercentOfMargin then AsText(Round(dTop2, 2)) + "%" else AsDollars(dTop2)) + " (was " + (if showPercentOfMargin then AsText(Round(alD2Prev, 2)) + "%" else AsDollars(alD2Prev)) + " 15m ago)", Alert.BAR, Sound.Ding);
+
+# Boolean plots for Study Alerts (push / SMS / mobile)
+plot AlertRange1 = alFire1;
+plot AlertRange2 = alFire2;
+plot AlertDay1 = alFire3;
+plot AlertDay2 = alFire4;
+
+
+# =====================================================================================================
+# MY P&L LINE: straight line from 0 at the start of the current session to the P&L you type in,
+# ending at the last bar. Change "myPnL" in the study settings as the day goes on.
+# Same study = same axis, so it stays in dollars next to the pair lines.
+# =====================================================================================================
+def myNo = CompoundValue(1, myNo[1] + (if newSession then 1 else 0), 0);
+def myCur = myNo == HighestAll(if lastBar then myNo else 0);
+def myStart = HighestAll(if myCur and newSession then BarNumber() else 0);
+def myEnd = HighestAll(if lastBar then BarNumber() else 0);
+
+plot MyPnLLine = if myCur and BarNumber() >= myStart and BarNumber() <= myEnd
+                 then myPnL * scale * (BarNumber() - myStart) / Max(1, myEnd - myStart)
+                 else Double.NaN;
+MyPnLLine.SetDefaultColor(Color.WHITE);
+MyPnLLine.SetLineWeight(3);
+
+# =====================================================================================================
+# DOLLAR LEVEL DASHES: a dashed line every levelStep dollars above and below zero (up to 24 each side).
+# Time text is shown only on every 3rd level (3, 6, 9 ... 24 and -3, -6 ... -24).
+# Levels are only drawn inside the range of the pair / futures / P&L lines, so they never stretch the chart.
+# levelStep is in dollars; when showPercentOfMargin is on it is converted to the same % units.
+# =====================================================================================================
+input showLevels = yes;
+input levelStep = 70;
+input showLevelNumbers = yes;
+input levelLabelOffset = 12;   # bars back from the last bar where the time text sits (was 0, which hid it behind the axis tags)
+
+def lvStep = levelStep * scale;
+def lvH1 = if IsNaN(MNQ_MGC) then -1000000000 else MNQ_MGC;
+def lvH2 = if IsNaN(MNQ_MCL) then -1000000000 else MNQ_MCL;
+def lvH3 = if IsNaN(MGC_MCL) then -1000000000 else MGC_MCL;
+def lvH4 = if IsNaN(FutWk1) then -1000000000 else FutWk1;
+def lvH5 = if IsNaN(FutWk2) then -1000000000 else FutWk2;
+def lvH6 = if IsNaN(FutDay1) then -1000000000 else FutDay1;
+def lvH7 = if IsNaN(FutDay2) then -1000000000 else FutDay2;
+def lvH8 = if IsNaN(FutDay3) then -1000000000 else FutDay3;
+def lvH9 = if IsNaN(MyPnLLine) then -1000000000 else MyPnLLine;
+def lvL1 = if IsNaN(MNQ_MGC) then 1000000000 else MNQ_MGC;
+def lvL2 = if IsNaN(MNQ_MCL) then 1000000000 else MNQ_MCL;
+def lvL3 = if IsNaN(MGC_MCL) then 1000000000 else MGC_MCL;
+def lvL4 = if IsNaN(FutWk1) then 1000000000 else FutWk1;
+def lvL5 = if IsNaN(FutWk2) then 1000000000 else FutWk2;
+def lvL6 = if IsNaN(FutDay1) then 1000000000 else FutDay1;
+def lvL7 = if IsNaN(FutDay2) then 1000000000 else FutDay2;
+def lvL8 = if IsNaN(FutDay3) then 1000000000 else FutDay3;
+def lvL9 = if IsNaN(MyPnLLine) then 1000000000 else MyPnLLine;
+def lvHi = Max(0, HighestAll(Max(Max(Max(Max(Max(Max(Max(Max(lvH1, lvH2), lvH3), lvH4), lvH5), lvH6), lvH7), lvH8), lvH9)));
+def lvLo = Min(0, LowestAll(Min(Min(Min(Min(Min(Min(Min(Min(lvL1, lvL2), lvL3), lvL4), lvL5), lvL6), lvL7), lvL8), lvL9)));
+def lvTag = BarNumber() == HighestAll(BarNumber()) - levelLabelOffset;
+
+plot LvlP1 = if showLevels and 1 * lvStep <= lvHi then 1 * lvStep else Double.NaN;
+plot LvlP2 = if showLevels and 2 * lvStep <= lvHi then 2 * lvStep else Double.NaN;
+plot LvlP3 = if showLevels and 3 * lvStep <= lvHi then 3 * lvStep else Double.NaN;
+plot LvlP4 = if showLevels and 4 * lvStep <= lvHi then 4 * lvStep else Double.NaN;
+plot LvlP5 = if showLevels and 5 * lvStep <= lvHi then 5 * lvStep else Double.NaN;
+plot LvlP6 = if showLevels and 6 * lvStep <= lvHi then 6 * lvStep else Double.NaN;
+plot LvlP7 = if showLevels and 7 * lvStep <= lvHi then 7 * lvStep else Double.NaN;
+plot LvlP8 = if showLevels and 8 * lvStep <= lvHi then 8 * lvStep else Double.NaN;
+plot LvlP9 = if showLevels and 9 * lvStep <= lvHi then 9 * lvStep else Double.NaN;
+plot LvlP10 = if showLevels and 10 * lvStep <= lvHi then 10 * lvStep else Double.NaN;
+plot LvlP11 = if showLevels and 11 * lvStep <= lvHi then 11 * lvStep else Double.NaN;
+plot LvlP12 = if showLevels and 12 * lvStep <= lvHi then 12 * lvStep else Double.NaN;
+plot LvlP13 = if showLevels and 13 * lvStep <= lvHi then 13 * lvStep else Double.NaN;
+plot LvlP14 = if showLevels and 14 * lvStep <= lvHi then 14 * lvStep else Double.NaN;
+plot LvlP15 = if showLevels and 15 * lvStep <= lvHi then 15 * lvStep else Double.NaN;
+plot LvlP16 = if showLevels and 16 * lvStep <= lvHi then 16 * lvStep else Double.NaN;
+plot LvlP17 = if showLevels and 17 * lvStep <= lvHi then 17 * lvStep else Double.NaN;
+plot LvlP18 = if showLevels and 18 * lvStep <= lvHi then 18 * lvStep else Double.NaN;
+plot LvlP19 = if showLevels and 19 * lvStep <= lvHi then 19 * lvStep else Double.NaN;
+plot LvlP20 = if showLevels and 20 * lvStep <= lvHi then 20 * lvStep else Double.NaN;
+plot LvlP21 = if showLevels and 21 * lvStep <= lvHi then 21 * lvStep else Double.NaN;
+plot LvlP22 = if showLevels and 22 * lvStep <= lvHi then 22 * lvStep else Double.NaN;
+plot LvlP23 = if showLevels and 23 * lvStep <= lvHi then 23 * lvStep else Double.NaN;
+plot LvlP24 = if showLevels and 24 * lvStep <= lvHi then 24 * lvStep else Double.NaN;
+plot LvlP27 = if showLevels and 27 * lvStep <= lvHi then 27 * lvStep else Double.NaN;
+plot LvlN1 = if showLevels and -1 * lvStep >= lvLo then -1 * lvStep else Double.NaN;
+plot LvlN2 = if showLevels and -2 * lvStep >= lvLo then -2 * lvStep else Double.NaN;
+plot LvlN3 = if showLevels and -3 * lvStep >= lvLo then -3 * lvStep else Double.NaN;
+plot LvlN4 = if showLevels and -4 * lvStep >= lvLo then -4 * lvStep else Double.NaN;
+plot LvlN5 = if showLevels and -5 * lvStep >= lvLo then -5 * lvStep else Double.NaN;
+plot LvlN6 = if showLevels and -6 * lvStep >= lvLo then -6 * lvStep else Double.NaN;
+plot LvlN7 = if showLevels and -7 * lvStep >= lvLo then -7 * lvStep else Double.NaN;
+plot LvlN8 = if showLevels and -8 * lvStep >= lvLo then -8 * lvStep else Double.NaN;
+plot LvlN9 = if showLevels and -9 * lvStep >= lvLo then -9 * lvStep else Double.NaN;
+plot LvlN10 = if showLevels and -10 * lvStep >= lvLo then -10 * lvStep else Double.NaN;
+plot LvlN11 = if showLevels and -11 * lvStep >= lvLo then -11 * lvStep else Double.NaN;
+plot LvlN12 = if showLevels and -12 * lvStep >= lvLo then -12 * lvStep else Double.NaN;
+plot LvlN13 = if showLevels and -13 * lvStep >= lvLo then -13 * lvStep else Double.NaN;
+plot LvlN14 = if showLevels and -14 * lvStep >= lvLo then -14 * lvStep else Double.NaN;
+plot LvlN15 = if showLevels and -15 * lvStep >= lvLo then -15 * lvStep else Double.NaN;
+plot LvlN16 = if showLevels and -16 * lvStep >= lvLo then -16 * lvStep else Double.NaN;
+plot LvlN17 = if showLevels and -17 * lvStep >= lvLo then -17 * lvStep else Double.NaN;
+plot LvlN18 = if showLevels and -18 * lvStep >= lvLo then -18 * lvStep else Double.NaN;
+plot LvlN19 = if showLevels and -19 * lvStep >= lvLo then -19 * lvStep else Double.NaN;
+plot LvlN20 = if showLevels and -20 * lvStep >= lvLo then -20 * lvStep else Double.NaN;
+plot LvlN21 = if showLevels and -21 * lvStep >= lvLo then -21 * lvStep else Double.NaN;
+plot LvlN22 = if showLevels and -22 * lvStep >= lvLo then -22 * lvStep else Double.NaN;
+plot LvlN23 = if showLevels and -23 * lvStep >= lvLo then -23 * lvStep else Double.NaN;
+plot LvlN24 = if showLevels and -24 * lvStep >= lvLo then -24 * lvStep else Double.NaN;
+plot LvlN27 = if showLevels and -27 * lvStep >= lvLo then -27 * lvStep else Double.NaN;
+
+LvlP1.SetDefaultColor(Color.GRAY);
+LvlP1.SetStyle(Curve.SHORT_DASH);
+LvlP1.SetLineWeight(1);
+LvlP1.HideBubble();
+LvlP1.HideTitle();
+LvlN1.SetDefaultColor(Color.GRAY);
+LvlN1.SetStyle(Curve.SHORT_DASH);
+LvlN1.SetLineWeight(1);
+LvlN1.HideBubble();
+LvlN1.HideTitle();
+LvlP2.SetDefaultColor(Color.GRAY);
+LvlP2.SetStyle(Curve.SHORT_DASH);
+LvlP2.SetLineWeight(1);
+LvlP2.HideBubble();
+LvlP2.HideTitle();
+LvlN2.SetDefaultColor(Color.GRAY);
+LvlN2.SetStyle(Curve.SHORT_DASH);
+LvlN2.SetLineWeight(1);
+LvlN2.HideBubble();
+LvlN2.HideTitle();
+LvlP3.SetDefaultColor(Color.GRAY);
+LvlP3.SetStyle(Curve.SHORT_DASH);
+LvlP3.SetLineWeight(1);
+LvlP3.HideBubble();
+LvlP3.HideTitle();
+LvlN3.SetDefaultColor(Color.GRAY);
+LvlN3.SetStyle(Curve.SHORT_DASH);
+LvlN3.SetLineWeight(1);
+LvlN3.HideBubble();
+LvlN3.HideTitle();
+LvlP4.SetDefaultColor(Color.GRAY);
+LvlP4.SetStyle(Curve.SHORT_DASH);
+LvlP4.SetLineWeight(1);
+LvlP4.HideBubble();
+LvlP4.HideTitle();
+LvlN4.SetDefaultColor(Color.GRAY);
+LvlN4.SetStyle(Curve.SHORT_DASH);
+LvlN4.SetLineWeight(1);
+LvlN4.HideBubble();
+LvlN4.HideTitle();
+LvlP5.SetDefaultColor(Color.GRAY);
+LvlP5.SetStyle(Curve.SHORT_DASH);
+LvlP5.SetLineWeight(1);
+LvlP5.HideBubble();
+LvlP5.HideTitle();
+LvlN5.SetDefaultColor(Color.GRAY);
+LvlN5.SetStyle(Curve.SHORT_DASH);
+LvlN5.SetLineWeight(1);
+LvlN5.HideBubble();
+LvlN5.HideTitle();
+LvlP6.SetDefaultColor(Color.GRAY);
+LvlP6.SetStyle(Curve.SHORT_DASH);
+LvlP6.SetLineWeight(1);
+LvlP6.HideBubble();
+LvlP6.HideTitle();
+LvlN6.SetDefaultColor(Color.GRAY);
+LvlN6.SetStyle(Curve.SHORT_DASH);
+LvlN6.SetLineWeight(1);
+LvlN6.HideBubble();
+LvlN6.HideTitle();
+LvlP7.SetDefaultColor(Color.GRAY);
+LvlP7.SetStyle(Curve.SHORT_DASH);
+LvlP7.SetLineWeight(1);
+LvlP7.HideBubble();
+LvlP7.HideTitle();
+LvlN7.SetDefaultColor(Color.GRAY);
+LvlN7.SetStyle(Curve.SHORT_DASH);
+LvlN7.SetLineWeight(1);
+LvlN7.HideBubble();
+LvlN7.HideTitle();
+LvlP8.SetDefaultColor(Color.GRAY);
+LvlP8.SetStyle(Curve.SHORT_DASH);
+LvlP8.SetLineWeight(1);
+LvlP8.HideBubble();
+LvlP8.HideTitle();
+LvlN8.SetDefaultColor(Color.GRAY);
+LvlN8.SetStyle(Curve.SHORT_DASH);
+LvlN8.SetLineWeight(1);
+LvlN8.HideBubble();
+LvlN8.HideTitle();
+LvlP9.SetDefaultColor(Color.GRAY);
+LvlP9.SetStyle(Curve.SHORT_DASH);
+LvlP9.SetLineWeight(1);
+LvlP9.HideBubble();
+LvlP9.HideTitle();
+LvlN9.SetDefaultColor(Color.GRAY);
+LvlN9.SetStyle(Curve.SHORT_DASH);
+LvlN9.SetLineWeight(1);
+LvlN9.HideBubble();
+LvlN9.HideTitle();
+LvlP10.SetDefaultColor(Color.GRAY);
+LvlP10.SetStyle(Curve.SHORT_DASH);
+LvlP10.SetLineWeight(1);
+LvlP10.HideBubble();
+LvlP10.HideTitle();
+LvlN10.SetDefaultColor(Color.GRAY);
+LvlN10.SetStyle(Curve.SHORT_DASH);
+LvlN10.SetLineWeight(1);
+LvlN10.HideBubble();
+LvlN10.HideTitle();
+LvlP11.SetDefaultColor(Color.GRAY);
+LvlP11.SetStyle(Curve.SHORT_DASH);
+LvlP11.SetLineWeight(1);
+LvlP11.HideBubble();
+LvlP11.HideTitle();
+LvlN11.SetDefaultColor(Color.GRAY);
+LvlN11.SetStyle(Curve.SHORT_DASH);
+LvlN11.SetLineWeight(1);
+LvlN11.HideBubble();
+LvlN11.HideTitle();
+LvlP12.SetDefaultColor(Color.GRAY);
+LvlP12.SetStyle(Curve.SHORT_DASH);
+LvlP12.SetLineWeight(1);
+LvlP12.HideBubble();
+LvlP12.HideTitle();
+LvlN12.SetDefaultColor(Color.GRAY);
+LvlN12.SetStyle(Curve.SHORT_DASH);
+LvlN12.SetLineWeight(1);
+LvlN12.HideBubble();
+LvlN12.HideTitle();
+LvlP13.SetDefaultColor(Color.GRAY);
+LvlP13.SetStyle(Curve.SHORT_DASH);
+LvlP13.SetLineWeight(1);
+LvlP13.HideBubble();
+LvlP13.HideTitle();
+LvlN13.SetDefaultColor(Color.GRAY);
+LvlN13.SetStyle(Curve.SHORT_DASH);
+LvlN13.SetLineWeight(1);
+LvlN13.HideBubble();
+LvlN13.HideTitle();
+LvlP14.SetDefaultColor(Color.GRAY);
+LvlP14.SetStyle(Curve.SHORT_DASH);
+LvlP14.SetLineWeight(1);
+LvlP14.HideBubble();
+LvlP14.HideTitle();
+LvlN14.SetDefaultColor(Color.GRAY);
+LvlN14.SetStyle(Curve.SHORT_DASH);
+LvlN14.SetLineWeight(1);
+LvlN14.HideBubble();
+LvlN14.HideTitle();
+LvlP15.SetDefaultColor(Color.GRAY);
+LvlP15.SetStyle(Curve.SHORT_DASH);
+LvlP15.SetLineWeight(1);
+LvlP15.HideBubble();
+LvlP15.HideTitle();
+LvlN15.SetDefaultColor(Color.GRAY);
+LvlN15.SetStyle(Curve.SHORT_DASH);
+LvlN15.SetLineWeight(1);
+LvlN15.HideBubble();
+LvlN15.HideTitle();
+LvlP16.SetDefaultColor(Color.GRAY);
+LvlP16.SetStyle(Curve.SHORT_DASH);
+LvlP16.SetLineWeight(1);
+LvlP16.HideBubble();
+LvlP16.HideTitle();
+LvlN16.SetDefaultColor(Color.GRAY);
+LvlN16.SetStyle(Curve.SHORT_DASH);
+LvlN16.SetLineWeight(1);
+LvlN16.HideBubble();
+LvlN16.HideTitle();
+LvlP17.SetDefaultColor(Color.GRAY);
+LvlP17.SetStyle(Curve.SHORT_DASH);
+LvlP17.SetLineWeight(1);
+LvlP17.HideBubble();
+LvlP17.HideTitle();
+LvlN17.SetDefaultColor(Color.GRAY);
+LvlN17.SetStyle(Curve.SHORT_DASH);
+LvlN17.SetLineWeight(1);
+LvlN17.HideBubble();
+LvlN17.HideTitle();
+LvlP18.SetDefaultColor(Color.GRAY);
+LvlP18.SetStyle(Curve.SHORT_DASH);
+LvlP18.SetLineWeight(1);
+LvlP18.HideBubble();
+LvlP18.HideTitle();
+LvlN18.SetDefaultColor(Color.GRAY);
+LvlN18.SetStyle(Curve.SHORT_DASH);
+LvlN18.SetLineWeight(1);
+LvlN18.HideBubble();
+LvlN18.HideTitle();
+LvlP19.SetDefaultColor(Color.GRAY);
+LvlP19.SetStyle(Curve.SHORT_DASH);
+LvlP19.SetLineWeight(1);
+LvlP19.HideBubble();
+LvlP19.HideTitle();
+LvlN19.SetDefaultColor(Color.GRAY);
+LvlN19.SetStyle(Curve.SHORT_DASH);
+LvlN19.SetLineWeight(1);
+LvlN19.HideBubble();
+LvlN19.HideTitle();
+LvlP20.SetDefaultColor(Color.GRAY);
+LvlP20.SetStyle(Curve.SHORT_DASH);
+LvlP20.SetLineWeight(1);
+LvlP20.HideBubble();
+LvlP20.HideTitle();
+LvlN20.SetDefaultColor(Color.GRAY);
+LvlN20.SetStyle(Curve.SHORT_DASH);
+LvlN20.SetLineWeight(1);
+LvlN20.HideBubble();
+LvlN20.HideTitle();
+LvlP21.SetDefaultColor(Color.GRAY);
+LvlP21.SetStyle(Curve.SHORT_DASH);
+LvlP21.SetLineWeight(1);
+LvlP21.HideBubble();
+LvlP21.HideTitle();
+LvlN21.SetDefaultColor(Color.GRAY);
+LvlN21.SetStyle(Curve.SHORT_DASH);
+LvlN21.SetLineWeight(1);
+LvlN21.HideBubble();
+LvlN21.HideTitle();
+LvlP22.SetDefaultColor(Color.GRAY);
+LvlP22.SetStyle(Curve.SHORT_DASH);
+LvlP22.SetLineWeight(1);
+LvlP22.HideBubble();
+LvlP22.HideTitle();
+LvlN22.SetDefaultColor(Color.GRAY);
+LvlN22.SetStyle(Curve.SHORT_DASH);
+LvlN22.SetLineWeight(1);
+LvlN22.HideBubble();
+LvlN22.HideTitle();
+LvlP23.SetDefaultColor(Color.GRAY);
+LvlP23.SetStyle(Curve.SHORT_DASH);
+LvlP23.SetLineWeight(1);
+LvlP23.HideBubble();
+LvlP23.HideTitle();
+LvlN23.SetDefaultColor(Color.GRAY);
+LvlN23.SetStyle(Curve.SHORT_DASH);
+LvlN23.SetLineWeight(1);
+LvlN23.HideBubble();
+LvlN23.HideTitle();
+LvlP24.SetDefaultColor(Color.GRAY);
+LvlP24.SetStyle(Curve.SHORT_DASH);
+LvlP24.SetLineWeight(1);
+LvlP24.HideBubble();
+LvlP24.HideTitle();
+LvlN24.SetDefaultColor(Color.GRAY);
+LvlN24.SetStyle(Curve.SHORT_DASH);
+LvlN24.SetLineWeight(1);
+LvlN24.HideBubble();
+LvlN24.HideTitle();
+LvlP27.SetDefaultColor(Color.GRAY);
+LvlP27.SetStyle(Curve.SHORT_DASH);
+LvlP27.SetLineWeight(1);
+LvlP27.HideBubble();
+LvlP27.HideTitle();
+LvlN27.SetDefaultColor(Color.GRAY);
+LvlN27.SetStyle(Curve.SHORT_DASH);
+LvlN27.SetLineWeight(1);
+LvlN27.HideBubble();
+LvlN27.HideTitle();
+
+AddChartBubble(showLevels and showLevelNumbers and lvTag and 3 * lvStep <= lvHi, 3 * lvStep, "8pm", Color.GRAY, yes);
+AddChartBubble(showLevels and showLevelNumbers and lvTag and 6 * lvStep <= lvHi, 6 * lvStep, "11pm", Color.GRAY, yes);
+AddChartBubble(showLevels and showLevelNumbers and lvTag and 9 * lvStep <= lvHi, 9 * lvStep, "2am", Color.GRAY, yes);
+AddChartBubble(showLevels and showLevelNumbers and lvTag and 12 * lvStep <= lvHi, 12 * lvStep, "5am", Color.GRAY, yes);
+AddChartBubble(showLevels and showLevelNumbers and lvTag and 15 * lvStep <= lvHi, 15 * lvStep, "8am", Color.GRAY, yes);
+AddChartBubble(showLevels and showLevelNumbers and lvTag and 18 * lvStep <= lvHi, 18 * lvStep, "11am", Color.GRAY, yes);
+AddChartBubble(showLevels and showLevelNumbers and lvTag and 21 * lvStep <= lvHi, 21 * lvStep, "2pm", Color.GRAY, yes);
+AddChartBubble(showLevels and showLevelNumbers and lvTag and 24 * lvStep <= lvHi, 24 * lvStep, "4pm", Color.GRAY, yes);
+
+AddChartBubble(showLevels and showLevelNumbers and lvTag and -3 * lvStep >= lvLo, -3 * lvStep, "8pm", Color.GRAY, no);
+AddChartBubble(showLevels and showLevelNumbers and lvTag and -6 * lvStep >= lvLo, -6 * lvStep, "11pm", Color.GRAY, no);
+AddChartBubble(showLevels and showLevelNumbers and lvTag and -9 * lvStep >= lvLo, -9 * lvStep, "2am", Color.GRAY, no);
+AddChartBubble(showLevels and showLevelNumbers and lvTag and -12 * lvStep >= lvLo, -12 * lvStep, "5am", Color.GRAY, no);
+AddChartBubble(showLevels and showLevelNumbers and lvTag and -15 * lvStep >= lvLo, -15 * lvStep, "8am", Color.GRAY, no);
+AddChartBubble(showLevels and showLevelNumbers and lvTag and -18 * lvStep >= lvLo, -18 * lvStep, "11am", Color.GRAY, no);
+AddChartBubble(showLevels and showLevelNumbers and lvTag and -21 * lvStep >= lvLo, -21 * lvStep, "2pm", Color.GRAY, no);
+AddChartBubble(showLevels and showLevelNumbers and lvTag and -24 * lvStep >= lvLo, -24 * lvStep, "4pm", Color.GRAY, no);
