@@ -1,0 +1,315 @@
+# ===============================================================
+# Daily OHLC + Asia/London/NY Session High-Low + NY Open/Close Levels
+# All-in-one study with right-side labels (work in volume profile)
+#
+# Set chart Time Zone to Central Time (Chart Settings > Time Axis)
+# Set chart Aggregation to 15 min (or lower) - NOT Daily
+# ===============================================================
+
+declare upper;
+declare hide_on_daily;
+
+# ---------------------------------------------------------------
+# Inputs: Session levels
+# ---------------------------------------------------------------
+input showDailyOHLC = yes;
+input showSessions = yes;
+input useCurrentDay = yes;
+input priorDayClose = yes;   # yes = close line is the prior day's finished close (flat, no climbing)
+input dayStartET = 1800;     # new daily session starts here (5:00 PM CT); open/close lines reset here
+input showCurrentPriceLine = yes;  # dashed line across the whole chart at the latest price
+input asiaStart = 1700;
+input asiaEnd = 0259;
+input londonStart = 0300;
+input londonEnd = 0730;
+input nyStart = 0731;
+input nyEnd = 1700;
+input showLabels = yes;
+input labelOffsetBars = 5;   # how many bars right of the live bar
+input enableSessionEndAlerts = yes;
+input enableRevisitAlerts = yes;
+input alertSound = {default Chimes, Bell, NoSound};
+input alertCooldownMin = 15;
+
+# ---------------------------------------------------------------
+# Inputs: NY Open / Close levels
+# thinkScript session times below are in US Eastern:
+#   0930 ET = 8:30 AM CT (NY open)
+#   1600 ET = 3:00 PM CT (market close)
+#   1615 ET = 3:15 PM CT (end of open-level dashes)
+# ---------------------------------------------------------------
+input openTimeET     = 0930;  # 8:30 AM CT
+input closeTimeET    = 1600;  # 3:00 PM CT
+input openLineEndET  = 1601;  # 3:01 PM CT
+input closeLineEndET = 1601;  # 3:01 PM CT (close level ends here the following session)
+input showTimeLines  = yes;
+input marker2ET      = 1630;  # 3:30 PM CT
+input showNYLabels   = yes;
+
+# ---------------------------------------------------------------
+# Daily OHLC
+# Lines hold flat for the whole daily session, then break on the
+# first bar of the next one (same behavior as the session levels).
+# ---------------------------------------------------------------
+def o = open(period = AggregationPeriod.DAY);
+def c = close(period = AggregationPeriod.DAY);
+
+def dailyOpen  = if useCurrentDay then o else o[1];
+def dailyClose = if priorDayClose then c[1] else (if useCurrentDay then c else c[1]);
+
+# First bar at/after dayStartET = new daily session (same boundary Asia starts on)
+def newDay = SecondsFromTime(dayStartET)[1] < 0 and SecondsFromTime(dayStartET) >= 0;
+
+plot OpenLine  = if showDailyOHLC and !newDay then dailyOpen else Double.NaN;
+plot CloseLine = if showDailyOHLC and !newDay then dailyClose else Double.NaN;
+
+# Current price: one dashed line across the whole chart (and into the right-side
+# expansion / volume profile area) at the latest price, so past levels can be
+# read against where price is now. It moves as price moves.
+def isLatestBar = !IsNaN(close) and IsNaN(close[-1]);
+def latestPrice = HighestAll(if isLatestBar then close else 0);
+
+plot CurrentPrice = if showCurrentPriceLine and latestPrice > 0 then latestPrice else Double.NaN;
+CurrentPrice.SetDefaultColor(Color.WHITE);
+CurrentPrice.SetStyle(Curve.SHORT_DASH);
+CurrentPrice.SetLineWeight(1);
+
+OpenLine.SetDefaultColor(Color.WHITE);
+CloseLine.SetDefaultColor(Color.WHITE);
+OpenLine.SetStyle(Curve.FIRM);
+CloseLine.SetStyle(Curve.SHORT_DASH);
+OpenLine.SetLineWeight(2);
+CloseLine.SetLineWeight(2);
+
+# ---------------------------------------------------------------
+# Weekend Gap Detection
+# Hides stale Friday Asia/London levels through Sat/Sun until that
+# session occurs again. NY is exempt - it holds through the weekend.
+# ---------------------------------------------------------------
+def dayOfWeek = GetDayOfWeek(GetYYYYMMDD());
+def isWeekendGap = dayOfWeek == 0 or dayOfWeek == 6; # Sunday = 0, Saturday = 6
+
+# ---------------------------------------------------------------
+# Session Flags
+# ---------------------------------------------------------------
+def inAsia = (SecondsFromTime(asiaStart) >= 0) or (SecondsTillTime(asiaEnd) > 0);
+def inLondon = (SecondsFromTime(londonStart) >= 0) and (SecondsTillTime(londonEnd) > 0);
+def inNY = (SecondsFromTime(nyStart) >= 0) and (SecondsTillTime(nyEnd) > 0);
+
+def newAsiaSession = inAsia and !inAsia[1];
+def newLondonSession = inLondon and !inLondon[1];
+def newNYSession = inNY and !inNY[1];
+
+def asiaJustEnded = !inAsia and inAsia[1];
+def londonJustEnded = !inLondon and inLondon[1];
+def nyJustEnded = !inNY and inNY[1];
+
+# Hide Asia/London during the weekend gap, before that session resumes
+def hideAsia = isWeekendGap and !inAsia;
+def hideLondon = isWeekendGap and !inLondon;
+
+# ---------------------------------------------------------------
+# Session High/Low calculations
+# ---------------------------------------------------------------
+def asiaHigh = CompoundValue(1,
+    if inAsia then (if newAsiaSession then high else Max(high, asiaHigh[1])) else asiaHigh[1],
+    high);
+
+def asiaLow = CompoundValue(1,
+    if inAsia then (if newAsiaSession then low else Min(low, asiaLow[1])) else asiaLow[1],
+    low);
+
+def londonHigh = CompoundValue(1,
+    if inLondon then (if newLondonSession then high else Max(high, londonHigh[1])) else londonHigh[1],
+    high);
+
+def londonLow = CompoundValue(1,
+    if inLondon then (if newLondonSession then low else Min(low, londonLow[1])) else londonLow[1],
+    low);
+
+def nyHigh = CompoundValue(1,
+    if inNY then (if newNYSession then high else Max(high, nyHigh[1])) else nyHigh[1],
+    high);
+
+def nyLow = CompoundValue(1,
+    if inNY then (if newNYSession then low else Min(low, nyLow[1])) else nyLow[1],
+    low);
+
+# ---------------------------------------------------------------
+# Session Plots (line breaks on the first bar of each new session)
+# ---------------------------------------------------------------
+plot AsiaHighLine = if showSessions and !hideAsia and !newAsiaSession then asiaHigh else Double.NaN;
+plot AsiaLowLine = if showSessions and !hideAsia and !newAsiaSession then asiaLow else Double.NaN;
+plot LondonHighLine = if showSessions and !hideLondon and !newLondonSession then londonHigh else Double.NaN;
+plot LondonLowLine = if showSessions and !hideLondon and !newLondonSession then londonLow else Double.NaN;
+plot NYHighLine = if showSessions and !newNYSession then nyHigh else Double.NaN;
+plot NYLowLine = if showSessions and !newNYSession then nyLow else Double.NaN;
+
+AsiaHighLine.SetDefaultColor(Color.PINK);
+AsiaLowLine.SetDefaultColor(Color.PINK);
+LondonHighLine.SetDefaultColor(Color.PLUM);
+LondonLowLine.SetDefaultColor(Color.PLUM);
+NYHighLine.SetDefaultColor(Color.GRAY);
+NYLowLine.SetDefaultColor(Color.GRAY);
+
+AsiaHighLine.SetStyle(Curve.FIRM);
+AsiaLowLine.SetStyle(Curve.FIRM);
+LondonHighLine.SetStyle(Curve.FIRM);
+LondonLowLine.SetStyle(Curve.FIRM);
+NYHighLine.SetStyle(Curve.FIRM);
+NYLowLine.SetStyle(Curve.FIRM);
+
+AsiaHighLine.SetLineWeight(2);
+AsiaLowLine.SetLineWeight(2);
+LondonHighLine.SetLineWeight(2);
+LondonLowLine.SetLineWeight(2);
+NYHighLine.SetLineWeight(2);
+NYLowLine.SetLineWeight(2);
+
+# ---------------------------------------------------------------
+# NY Open level: open price of the first bar at/after 8:30 CT
+# ---------------------------------------------------------------
+def sinceOpen  = SecondsFromTime(openTimeET);
+def sinceClose = SecondsFromTime(closeTimeET);
+
+def nyOpenBar = sinceOpen >= 0 and (sinceOpen[1] < 0 or sinceOpen[1] > sinceOpen);
+def nyOpenLevel = if nyOpenBar then open else nyOpenLevel[1];
+
+# Dashes run from the open until 3:15 PM CT the same day
+def inOpenWindow = sinceOpen >= 0 and SecondsFromTime(openLineEndET) <= 0;
+
+plot NYOpen = if inOpenWindow and nyOpenLevel > 0 then nyOpenLevel else Double.NaN;
+NYOpen.SetDefaultColor(Color.GRAY);
+NYOpen.SetStyle(Curve.SHORT_DASH);
+NYOpen.SetLineWeight(1);
+
+# ---------------------------------------------------------------
+# NY Close level: close of the last regular-session bar (3:00 PM CT)
+# Held through midnight CT and the whole next session, ending at
+# 3:15 PM CT the following day. The new close starts at 3:00 PM CT,
+# so for 15 minutes two lines overlap; they alternate between two
+# plots (NYClose / NYClose2).
+# ---------------------------------------------------------------
+def lastBarOfSession = sinceOpen >= 0 and sinceClose < 0 and
+                       (sinceClose[-1] >= 0 or sinceOpen[-1] < sinceOpen);
+def closeCount = if lastBarOfSession
+                 then (if IsNaN(closeCount[1]) then 1 else closeCount[1] + 1)
+                 else (if IsNaN(closeCount[1]) then 0 else closeCount[1]);
+def isEven = closeCount % 2 == 0;
+
+def levelA = if lastBarOfSession and isEven then close else levelA[1];
+def levelB = if lastBarOfSession and !isEven then close else levelB[1];
+
+# Bars from the last bar of the session through 3:15 PM CT
+def inOverlap = (lastBarOfSession or sinceClose >= 0) and SecondsFromTime(closeLineEndET) <= 0;
+
+plot NYClose = if levelA > 0 and (isEven or inOverlap) then levelA else Double.NaN;
+NYClose.SetDefaultColor(Color.GRAY);
+NYClose.SetStyle(Curve.SHORT_DASH);
+NYClose.SetLineWeight(1);
+
+plot NYClose2 = if levelB > 0 and (!isEven or inOverlap) then levelB else Double.NaN;
+NYClose2.SetDefaultColor(Color.GRAY);
+NYClose2.SetStyle(Curve.SHORT_DASH);
+NYClose2.SetLineWeight(1);
+
+# ---------------------------------------------------------------
+# Vertical time markers: 8:30 AM CT (0930 ET) and 3:30 PM CT (1630 ET)
+# ---------------------------------------------------------------
+def sinceMarker2 = SecondsFromTime(marker2ET);
+def marker1Bar = nyOpenBar;
+def marker2Bar = sinceMarker2 >= 0 and (sinceMarker2[1] < 0 or sinceMarker2[1] > sinceMarker2);
+
+AddVerticalLine(showTimeLines and marker1Bar, "", Color.GRAY, Curve.SHORT_DASH);
+AddVerticalLine(showTimeLines and marker2Bar, "", Color.GRAY, Curve.SHORT_DASH);
+
+# ---------------------------------------------------------------
+# Labels: session levels (offset into the right-side expansion area)
+# ---------------------------------------------------------------
+def lastRealBar = !IsNaN(close) and IsNaN(close[-1]);
+
+# Freeze each level's value as of the last real bar
+def ahVal  = HighestAll(if lastRealBar then asiaHigh   else 0);
+def alVal  = HighestAll(if lastRealBar then asiaLow    else 0);
+def lhVal  = HighestAll(if lastRealBar then londonHigh else 0);
+def llVal  = HighestAll(if lastRealBar then londonLow  else 0);
+def nyhVal = HighestAll(if lastRealBar then nyHigh     else 0);
+def nylVal = HighestAll(if lastRealBar then nyLow      else 0);
+
+# Whether each level is visible on the last real bar
+def asiaOn   = HighestAll(if lastRealBar and !hideAsia   then 1 else 0);
+def londonOn = HighestAll(if lastRealBar and !hideLondon then 1 else 0);
+
+# True only on the bar exactly labelOffsetBars after the last real bar
+def labelBar = IsNaN(close) and !IsNaN(close[labelOffsetBars]) and IsNaN(close[labelOffsetBars - 1]);
+
+AddChartBubble(showLabels and showSessions and labelBar and asiaOn,   ahVal,  "AH",  Color.PINK, yes);
+AddChartBubble(showLabels and showSessions and labelBar and asiaOn,   alVal,  "AL",  Color.PINK, no);
+AddChartBubble(showLabels and showSessions and labelBar and londonOn, lhVal,  "LH",  Color.PLUM, yes);
+AddChartBubble(showLabels and showSessions and labelBar and londonOn, llVal,  "LL",  Color.PLUM, no);
+AddChartBubble(showLabels and showSessions and labelBar,              nyhVal, "NYH", Color.GRAY, yes);
+AddChartBubble(showLabels and showSessions and labelBar,              nylVal, "NYL", Color.GRAY, no);
+
+# ---------------------------------------------------------------
+# Labels: NY Open / NY Close levels
+# ---------------------------------------------------------------
+def openOn   = lastRealBar and !IsNaN(NYOpen);
+def closeOnA = lastRealBar and !IsNaN(NYClose);
+def closeOnB = lastRealBar and !IsNaN(NYClose2);
+
+def openVal   = HighestAll(if openOn   then NYOpen   else 0);
+def closeValA = HighestAll(if closeOnA then NYClose  else 0);
+def closeValB = HighestAll(if closeOnB then NYClose2 else 0);
+
+def openShow   = HighestAll(if openOn   then 1 else 0);
+def closeShowA = HighestAll(if closeOnA then 1 else 0);
+def closeShowB = HighestAll(if closeOnB then 1 else 0);
+
+AddChartBubble(showNYLabels and labelBar and openShow,   openVal,   "NYO", Color.GRAY, yes);
+AddChartBubble(showNYLabels and labelBar and closeShowA, closeValA, "NYC", Color.GRAY, no);
+AddChartBubble(showNYLabels and labelBar and closeShowB, closeValB, "NYC", Color.GRAY, no);
+
+# ---------------------------------------------------------------
+# Price Revisit Alerts (with per-level cooldown)
+# ---------------------------------------------------------------
+def asiaLevelsLocked = !inAsia;
+def londonLevelsLocked = !inLondon;
+def nyLevelsLocked = !inNY;
+
+def coolMs = alertCooldownMin * 60000;
+
+def crossAboveAsiaHigh = asiaLevelsLocked and close crosses above asiaHigh;
+def crossBelowAsiaLow = asiaLevelsLocked and close crosses below asiaLow;
+def crossAboveLondonHigh = londonLevelsLocked and close crosses above londonHigh;
+def crossBelowLondonLow = londonLevelsLocked and close crosses below londonLow;
+def crossAboveNYHigh = nyLevelsLocked and close crosses above nyHigh;
+def crossBelowNYLow = nyLevelsLocked and close crosses below nyLow;
+
+# Time of the last alert fired for each level
+def tsAH;
+def tsAL;
+def tsLH;
+def tsLL;
+def tsNH;
+def tsNL;
+
+def fireAH = enableRevisitAlerts and crossAboveAsiaHigh and (GetTime() - tsAH[1] >= coolMs);
+def fireAL = enableRevisitAlerts and crossBelowAsiaLow and (GetTime() - tsAL[1] >= coolMs);
+def fireLH = enableRevisitAlerts and crossAboveLondonHigh and (GetTime() - tsLH[1] >= coolMs);
+def fireLL = enableRevisitAlerts and crossBelowLondonLow and (GetTime() - tsLL[1] >= coolMs);
+def fireNH = enableRevisitAlerts and crossAboveNYHigh and (GetTime() - tsNH[1] >= coolMs);
+def fireNL = enableRevisitAlerts and crossBelowNYLow and (GetTime() - tsNL[1] >= coolMs);
+
+tsAH = CompoundValue(1, if fireAH then GetTime() else tsAH[1], 0);
+tsAL = CompoundValue(1, if fireAL then GetTime() else tsAL[1], 0);
+tsLH = CompoundValue(1, if fireLH then GetTime() else tsLH[1], 0);
+tsLL = CompoundValue(1, if fireLL then GetTime() else tsLL[1], 0);
+tsNH = CompoundValue(1, if fireNH then GetTime() else tsNH[1], 0);
+tsNL = CompoundValue(1, if fireNL then GetTime() else tsNL[1], 0);
+
+Alert(fireAH, "Price crossed above Asia Session High", Alert.BAR, alertSound);
+Alert(fireAL, "Price crossed below Asia Session Low", Alert.BAR, alertSound);
+Alert(fireLH, "Price crossed above London Session High", Alert.BAR, alertSound);
+Alert(fireLL, "Price crossed below London Session Low", Alert.BAR, alertSound);
+Alert(fireNH, "Price crossed above New York Session High", Alert.BAR, alertSound);
+Alert(fireNL, "Price crossed below New York Session Low", Alert.BAR, alertSound);
