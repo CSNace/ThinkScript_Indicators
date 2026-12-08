@@ -1,0 +1,38 @@
+# Anchored 4H High / Low  (thinkScript time functions use Eastern)
+declare upper;
+
+input anchorET = 0000;               # block start in ET. 0000 ET = 11 PM CT. Use 0100 for midnight CT
+input blockHours = 4;
+input useLastCompletedBlock = no;    # no = block still forming, yes = last closed block
+input flatLines = yes;               # yes = flat lines at the latest value, no = stepped history
+input showBubbles = yes;
+
+def blockSecs = blockHours * 3600;
+def anchorSecs = Floor(anchorET / 100) * 3600 + (anchorET % 100) * 60;
+def secsSinceMidnight = SecondsFromTime(0000);
+def shifted = (secsSinceMidnight - anchorSecs + 86400) % 86400;
+def blockId = Floor(shifted / blockSecs);
+def newBlock = blockId != blockId[1] or GetTime() - GetTime()[1] >= blockSecs * 1000;
+
+rec hi = if BarNumber() == 1 or newBlock then high else Max(hi[1], high);
+rec lo = if BarNumber() == 1 or newBlock then low else Min(lo[1], low);
+rec pHi = if newBlock then hi[1] else pHi[1];
+rec pLo = if newBlock then lo[1] else pLo[1];
+
+def useHi = if useLastCompletedBlock then pHi else hi;
+def useLo = if useLastCompletedBlock then pLo else lo;
+
+def lastHi = HighestAll(if !IsNaN(close) and IsNaN(close[-1]) then useHi else Double.NaN);
+def lastLo = LowestAll(if !IsNaN(close) and IsNaN(close[-1]) then useLo else Double.NaN);
+
+plot H4High = if flatLines then lastHi else useHi;
+plot H4Low  = if flatLines then lastLo else useLo;
+
+H4High.SetDefaultColor(Color.ORANGE);
+H4Low.SetDefaultColor(Color.ORANGE);
+H4High.SetLineWeight(2);
+H4Low.SetLineWeight(2);
+H4High.SetStyle(Curve.LONG_DASH);
+H4Low.SetStyle(Curve.LONG_DASH);
+H4High.HideTitle();
+H4Low.HideTitle();
