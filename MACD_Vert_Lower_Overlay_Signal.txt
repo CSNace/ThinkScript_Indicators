@@ -1,0 +1,84 @@
+declare lower;
+
+input fastLength = 12;
+input slowLength = 26;
+input MACDLength = 9;
+input averageType = AverageType.EXPONENTIAL;
+input showBreakoutSignals = no;
+
+input showMacdBrackets = yes;
+input resetAtAnchor = yes;    # no = one bracket from the start of the chart, never resets
+input anchorET = 1800;        # Eastern time. 1800 ET = 5:00 PM CT, 0930 ET = 8:30 AM CT
+input alertsOn = yes;
+input alertSound = {default Chimes, Bell, Ding, NoSound};
+
+input showCrossLines = yes;
+input crossAlerts = yes;
+
+plot Value = MovingAverage(averageType, close, fastLength) - MovingAverage(averageType, close, slowLength);
+plot Avg = MovingAverage(averageType, Value, MACDLength);
+
+plot Diff = Value - Avg;
+plot ZeroLine = 0;
+
+plot UpSignal = if Diff crosses above ZeroLine then ZeroLine else Double.NaN;
+plot DownSignal = if Diff crosses below ZeroLine then ZeroLine else Double.NaN;
+
+UpSignal.SetHiding(!showBreakoutSignals);
+DownSignal.SetHiding(!showBreakoutSignals);
+
+# ---- MACD / signal line crosses ----
+def bullCross = Value crosses above Avg;
+def bearCross = Value crosses below Avg;
+
+AddVerticalLine(showCrossLines and bullCross, "", Color.light_green, Curve.FIRM);
+AddVerticalLine(showCrossLines and bearCross, "", Color.light_red, Curve.FIRM);
+
+Alert(alertsOn and crossAlerts and bullCross, "MACD crossed UP", Alert.BAR, alertSound);
+Alert(alertsOn and crossAlerts and bearCross, "MACD crossed DOWN", Alert.BAR, alertSound);
+
+# ---- Running high/low of the MACD line since the anchor ----
+def sinceAnchor = SecondsFromTime(anchorET);
+def newAnchor = resetAtAnchor and sinceAnchor >= 0 and (sinceAnchor[1] < 0 or sinceAnchor[1] > sinceAnchor);
+
+rec runHigh = if IsNaN(Value) then runHigh[1]
+    else if newAnchor or IsNaN(runHigh[1]) then Value
+    else Max(Value, runHigh[1]);
+
+rec runLow = if IsNaN(Value) then runLow[1]
+    else if newAnchor or IsNaN(runLow[1]) then Value
+    else Min(Value, runLow[1]);
+
+plot MacdHigh = if showMacdBrackets and !newAnchor then runHigh else Double.NaN;
+plot MacdLow = if showMacdBrackets and !newAnchor then runLow else Double.NaN;
+
+MacdHigh.SetDefaultColor(Color.GREEN);
+MacdLow.SetDefaultColor(Color.RED);
+MacdHigh.SetStyle(Curve.FIRM);
+MacdLow.SetStyle(Curve.FIRM);
+MacdHigh.SetLineWeight(2);
+MacdLow.SetLineWeight(2);
+
+# ---- Alerts: MACD pushes past its own running high/low ----
+def newMacdHigh = !newAnchor and !IsNaN(runHigh[1]) and Value > runHigh[1];
+def newMacdLow = !newAnchor and !IsNaN(runLow[1]) and Value < runLow[1];
+
+Alert(alertsOn and newMacdHigh, "MACD new high", Alert.BAR, alertSound);
+Alert(alertsOn and newMacdLow, "MACD new low", Alert.BAR, alertSound);
+
+# ---- Original styling ----
+Value.SetDefaultColor(GetColor(1));
+Avg.SetDefaultColor(GetColor(8));
+Diff.SetDefaultColor(GetColor(5));
+Diff.SetPaintingStrategy(PaintingStrategy.HISTOGRAM);
+Diff.SetLineWeight(3);
+Diff.DefineColor("Positive and Up", Color.GREEN);
+Diff.DefineColor("Positive and Down", Color.DARK_GREEN);
+Diff.DefineColor("Negative and Down", Color.RED);
+Diff.DefineColor("Negative and Up", Color.DARK_RED);
+Diff.AssignValueColor(if Diff >= 0 then if Diff > Diff[1] then Diff.color("Positive and Up") else Diff.color("Positive and Down") else if Diff < Diff[1] then Diff.color("Negative and Down") else Diff.color("Negative and Up"));
+ZeroLine.SetDefaultColor(GetColor(0));
+UpSignal.SetDefaultColor(Color.UPTICK);
+UpSignal.SetPaintingStrategy(PaintingStrategy.ARROW_UP);
+DownSignal.SetDefaultColor(Color.DOWNTICK);
+DownSignal.SetPaintingStrategy(PaintingStrategy.ARROW_DOWN);
