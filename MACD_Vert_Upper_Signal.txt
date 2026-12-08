@@ -1,0 +1,68 @@
+declare upper;
+
+input fastLength = 12;
+input slowLength = 26;
+input MACDLength = 9;
+input averageType = AverageType.EXPONENTIAL;
+
+input showCrossLines = yes;
+input latestCrossLinesOnly = yes;   # yes = only the most recent up cross and down cross get a line
+input showCrossPriceLines = yes;    # horizontal price line at the latest up/down cross
+
+input showMacdExtremeBubbles = yes; # label the latest new MACD high/low with the closing price
+input resetAtAnchor = yes;          # match the lower study
+input anchorET = 1800;              # match the lower study (Eastern time)
+
+def barNum = BarNumber();
+
+def macdVal = MovingAverage(averageType, close, fastLength) - MovingAverage(averageType, close, slowLength);
+def sigVal = MovingAverage(averageType, macdVal, MACDLength);
+
+# ---- MACD / signal line crosses ----
+def bullCross = macdVal crosses above sigVal;
+def bearCross = macdVal crosses below sigVal;
+
+def lastBullBar = HighestAll(if bullCross then barNum else 0);
+def lastBearBar = HighestAll(if bearCross then barNum else 0);
+
+def showBullLine = bullCross and (!latestCrossLinesOnly or barNum == lastBullBar);
+def showBearLine = bearCross and (!latestCrossLinesOnly or barNum == lastBearBar);
+
+AddVerticalLine(showCrossLines and showBullLine, "", Color.light_green, Curve.FIRM);
+AddVerticalLine(showCrossLines and showBearLine, "", Color.light_red, Curve.FIRM);
+
+# ---- Price level lines at the latest up / down cross ----
+def bullPrice = HighestAll(if barNum == lastBullBar then close else 0);
+def bearPrice = HighestAll(if barNum == lastBearBar then close else 0);
+
+plot BullLevel = if showCrossPriceLines and lastBullBar > 0 and barNum >= 1 then bullPrice else Double.NaN;
+plot BearLevel = if showCrossPriceLines and lastBearBar > 0 and barNum >= 1 then bearPrice else Double.NaN;
+
+BullLevel.SetDefaultColor(Color.light_green);
+BearLevel.SetDefaultColor(Color.light_red);
+BullLevel.SetStyle(Curve.FIRM);
+BearLevel.SetStyle(Curve.FIRM);
+BullLevel.SetLineWeight(1);
+BearLevel.SetLineWeight(1);
+
+# ---- Running high/low of the MACD line since the anchor ----
+def sinceAnchor = SecondsFromTime(anchorET);
+def newAnchor = resetAtAnchor and sinceAnchor >= 0 and (sinceAnchor[1] < 0 or sinceAnchor[1] > sinceAnchor);
+
+rec runHigh = if IsNaN(macdVal) then runHigh[1]
+    else if newAnchor or IsNaN(runHigh[1]) then macdVal
+    else Max(macdVal, runHigh[1]);
+
+rec runLow = if IsNaN(macdVal) then runLow[1]
+    else if newAnchor or IsNaN(runLow[1]) then macdVal
+    else Min(macdVal, runLow[1]);
+
+def newMacdHigh = !newAnchor and !IsNaN(runHigh[1]) and macdVal > runHigh[1];
+def newMacdLow = !newAnchor and !IsNaN(runLow[1]) and macdVal < runLow[1];
+
+# ---- Keep only the most recent new high / new low bubble ----
+def lastHighBar = HighestAll(if newMacdHigh then barNum else 0);
+def lastLowBar = HighestAll(if newMacdLow then barNum else 0);
+
+def showHighBubble = newMacdHigh and barNum == lastHighBar;
+def showLowBubble = newMacdLow and barNum == lastLowBar;
